@@ -1,0 +1,1308 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Escapa de la Abuela</title>
+<link href="https://fonts.googleapis.com/css2?family=Creepster&display=swap" rel="stylesheet">
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { background: #000; overflow: hidden; font-family: 'Creepster', cursive; display: flex; justify-content: center; align-items: center; height: 100vh; cursor: none; }
+canvas { display: block; background: #0a0a0a; image-rendering: pixelated; }
+#ui { position: absolute; top: 20px; left: 20px; color: #ff4444; font-size: 24px; text-shadow: 0 0 10px #ff000088; pointer-events: none; font-family: 'Creepster', cursive; letter-spacing: 2px; }
+#keys-ui { display: flex; align-items: center; gap: 12px; }
+#keys-ui .key-icon { font-size: 32px; opacity: 0.3; transition: all 0.3s; }
+#keys-ui .key-icon.collected { opacity: 1; text-shadow: 0 0 20px #ffd700; }
+#escaped-notice { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); color: #ffd700; font-size: 48px; text-shadow: 0 0 40px #ffd70088; display: none; text-align: center; font-family: 'Creepster', cursive; pointer-events: none; }
+#escaped-notice span { display: block; font-size: 20px; color: #ff8844; margin-top: 10px; font-family: 'Segoe UI', sans-serif; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="ui">
+  <div id="keys-ui">
+    <span>LLAVES:</span>
+    <span class="key-icon" id="k0">🗝️</span>
+    <span class="key-icon" id="k1">🗝️</span>
+    <span class="key-icon" id="k2">🗝️</span>
+  </div>
+  <div id="floor-ui" style="margin-top:8px;font-size:14px;color:#888;font-family:'Segoe UI',sans-serif;">Planta baja · WASD / Flechas · E interactúa · No hagas ruido</div>
+  <div id="hint-ui" style="margin-top:6px;font-size:13px;color:#caa;font-family:'Segoe UI',sans-serif;max-width:420px;"></div>
+</div>
+<div id="escaped-notice">
+  🏆 ¡ESCAPASTE! 🏆
+  <span>Lograste escapar de la abuela...</span>
+  <span style="font-size:14px;margin-top:20px;color:#aaa;">Presiona R para jugar de nuevo</span>
+</div>
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+let W, H, TILE;
+const COLS = 36;
+const ROWS = 26;
+
+function resize() {
+  W = window.innerWidth;
+  H = window.innerHeight;
+  canvas.width = W;
+  canvas.height = H;
+  TILE = Math.min(W / COLS, H / ROWS);
+}
+resize();
+window.addEventListener('resize', resize);
+
+// ------ MAP GENERATION ------
+let maps = [];
+let entities = [];
+let player = {};
+let keys = [];
+let exit = {};
+let abuela = {};
+let doors = [];
+let furniture = [];
+let noisyFloors = [];
+let stairs = [];
+let puzzles = [];
+let hintTimer = 0;
+let gameState = 'playing'; // playing, gameover, escaped
+
+function generateMap() {
+  maps = [createMansionFloor(0), createMansionFloor(1)];
+}
+
+function createMansionFloor(floor) {
+  const floorMap = Array(ROWS).fill(null).map(() => Array(COLS).fill(1));
+
+  function carveRoom(x, y, w, h) {
+    for (let r = y; r < y + h && r < ROWS - 1; r++) {
+      for (let c = x; c < x + w && c < COLS - 1; c++) floorMap[r][c] = 0;
+    }
+  }
+  function connectH(y, x1, x2) {
+    const from = Math.min(x1, x2), to = Math.max(x1, x2);
+    for (let x = from; x <= to; x++) if (y < ROWS && x < COLS) floorMap[y][x] = 0;
+  }
+  function connectV(x, y1, y2) {
+    const from = Math.min(y1, y2), to = Math.max(y1, y2);
+    for (let y = from; y <= to; y++) if (y < ROWS && x < COLS) floorMap[y][x] = 0;
+  }
+
+  const rooms = floor === 0 ? [
+    [1, 1, 8, 6], [11, 1, 8, 6], [21, 1, 7, 6], [30, 1, 5, 8],
+    [1, 9, 7, 6], [10, 9, 8, 6], [20, 9, 8, 6], [29, 11, 6, 5],
+    [2, 17, 10, 7], [14, 17, 8, 7], [24, 17, 10, 7],
+  ] : [
+    [2, 1, 8, 6], [12, 1, 7, 6], [22, 1, 7, 6], [31, 2, 4, 7],
+    [1, 9, 8, 6], [11, 9, 8, 6], [21, 9, 7, 6], [30, 11, 5, 5],
+    [2, 17, 8, 6], [13, 17, 9, 7], [25, 17, 9, 7],
+  ];
+
+  for (const room of rooms) carveRoom(...room);
+
+  connectH(4, 8, 31); connectV(9, 4, 12); connectV(19, 4, 12); connectV(29, 4, 13);
+  connectH(12, 7, 31); connectV(12, 12, 20); connectV(22, 12, 20); connectV(30, 13, 20);
+  connectH(20, 9, 31); connectH(22, 10, 13); connectH(22, 22, 25);
+
+  if (floor === 1) {
+    connectH(6, 9, 12); connectH(6, 19, 22); connectH(14, 8, 11); connectH(14, 19, 21);
+  }
+
+  return floorMap;
+}
+
+function currentMap() {
+  return maps[player.floor || 0];
+}
+
+function isWalkable(col, row, floor = player.floor || 0) {
+  if (row < 0 || row >= ROWS || col < 0 || col >= COLS) return false;
+  return maps[floor] && maps[floor][row][col] === 0;
+}
+
+function isClosedDoor(col, row, floor = player.floor || 0, ignoreDoors = false) {
+  if (ignoreDoors) return false;
+  return doors.some(door => !door.open && door.floor === floor && door.col === col && door.row === row);
+}
+
+function isFurnitureTile(col, row, floor = player.floor || 0) {
+  return furniture.some(item =>
+    item.floor === floor && col >= item.col && col < item.col + item.w && row >= item.row && row < item.row + item.h
+  );
+}
+
+// ------ ENTITIES ------
+function createEntity(col, row, type) {
+  return {
+    type,
+    x: col * TILE + TILE / 2,
+    y: row * TILE + TILE / 2,
+    col, row, floor: 0,
+    vx: 0, vy: 0,
+    w: TILE * 0.7,
+    h: TILE * 0.7,
+  };
+}
+
+function resetGame() {
+  generateMap();
+  keys = [];
+  doors = [];
+  furniture = [];
+  noisyFloors = [];
+  stairs = [];
+  puzzles = [];
+  hintTimer = 0;
+  gameState = 'playing';
+  document.getElementById('escaped-notice').style.display = 'none';
+
+  // Clear highlighted keys
+  for (let i = 0; i < 3; i++) {
+    document.getElementById('k' + i).classList.remove('collected');
+  }
+
+  // Player
+  player = createEntity(4, 3, 'player');
+  player.floor = 0;
+  player.speed = TILE * 3.05;
+  player.keysCollected = 0;
+  player.prevKeys = 0;
+  player.noiseCooldown = 0;
+
+  puzzles = [
+    createPuzzle(16, 3, 0, 'Retrato torcido', 'Has colocado el retrato. Una llave cae detrás del marco.'),
+    createPuzzle(4, 19, 0, 'Caja de fusibles', 'Has conectado los fusibles. El cajón se abre.'),
+    createPuzzle(30, 19, 1, 'Piano polvoriento', 'Has tocado la melodía correcta. Aparece la última llave.'),
+  ];
+
+  // Keys appear only after solving their puzzle.
+  const keyPositions = [
+    [16, 3, 0, 0],
+    [4, 19, 0, 1],
+    [30, 19, 1, 2],
+  ];
+  for (const [cx, cy, floor, puzzleId] of keyPositions) {
+    if (maps[floor][cy] && maps[floor][cy][cx] === 0) {
+      const k = createEntity(cx, cy, 'key');
+      k.floor = floor;
+      k.puzzleId = puzzleId;
+      k.collected = false;
+      k.revealed = false;
+      k.bob = Math.random() * Math.PI * 2;
+      keys.push(k);
+    }
+  }
+
+  // Abuela
+  abuela = createEntity(32, 3, 'abuela');
+  abuela.floor = 0;
+  abuela.speed = TILE * 2.05;
+  abuela.chaseSpeed = TILE * 2.45;
+  abuela.patrolTimer = 0;
+  abuela.patrolTarget = { x: abuela.x, y: abuela.y };
+  abuela.state = 'patrol'; // patrol, investigate, chase
+  abuela.eyeGlow = 0;
+  abuela.alertTimer = 0;
+  abuela.path = [];
+  abuela.repathTimer = 0;
+  abuela.stuckTimer = 0;
+  abuela.lastPos = { x: abuela.x, y: abuela.y };
+
+  // Exit
+  exit = {
+    x: 32 * TILE + TILE / 2,
+    y: 21 * TILE + TILE / 2,
+    col: 32, row: 21,
+    w: TILE * 0.9,
+    h: TILE * 0.9,
+    floor: 1,
+  };
+
+  doors = [
+    createDoor(9, 4, 0), createDoor(20, 4, 0), createDoor(29, 4, 0),
+    createDoor(9, 12, 0), createDoor(19, 12, 0), createDoor(28, 12, 0),
+    createDoor(12, 16, 0, 1), createDoor(22, 16, 0, 2), createDoor(30, 16, 0, 2),
+    createDoor(9, 4, 1), createDoor(20, 4, 1), createDoor(29, 4, 1),
+    createDoor(11, 12, 1), createDoor(21, 12, 1), createDoor(30, 12, 1, 1),
+    createDoor(13, 22, 1, 2), createDoor(25, 22, 1, 2),
+  ];
+
+  furniture = [
+    createFurniture(3, 2, 2, 1, 0, 'cama'), createFurniture(6, 5, 2, 1, 0, 'mesa'),
+    createFurniture(13, 2, 2, 1, 0, 'sofa'), createFurniture(17, 5, 1, 2, 0, 'estante'),
+    createFurniture(23, 2, 2, 1, 0, 'cama'), createFurniture(26, 5, 1, 1, 0, 'silla'),
+    createFurniture(31, 6, 3, 1, 0, 'mesa'), createFurniture(33, 2, 1, 2, 0, 'estante'),
+    createFurniture(2, 11, 2, 1, 0, 'sofa'), createFurniture(6, 13, 1, 1, 0, 'silla'),
+    createFurniture(12, 10, 2, 1, 0, 'mesa'), createFurniture(16, 13, 1, 1, 0, 'silla'),
+    createFurniture(21, 10, 2, 1, 0, 'cama'), createFurniture(26, 13, 1, 1, 0, 'estante'),
+    createFurniture(30, 13, 2, 1, 0, 'sofa'), createFurniture(33, 14, 1, 1, 0, 'silla'),
+    createFurniture(3, 18, 2, 1, 0, 'cama'), createFurniture(8, 21, 2, 1, 0, 'mesa'),
+    createFurniture(16, 18, 2, 1, 0, 'sofa'), createFurniture(20, 21, 1, 2, 0, 'estante'),
+    createFurniture(25, 18, 2, 1, 0, 'mesa'), createFurniture(29, 22, 2, 1, 0, 'cama'),
+    createFurniture(4, 2, 2, 1, 1, 'cama'), createFurniture(14, 2, 2, 1, 1, 'armario'),
+    createFurniture(24, 2, 2, 1, 1, 'cama'), createFurniture(32, 5, 2, 1, 1, 'mesa'),
+    createFurniture(3, 11, 2, 1, 1, 'sofa'), createFurniture(13, 11, 2, 1, 1, 'estante'),
+    createFurniture(23, 11, 2, 1, 1, 'cajonera'), createFurniture(31, 13, 2, 1, 1, 'sofa'),
+    createFurniture(4, 20, 2, 1, 1, 'baul'), createFurniture(16, 20, 2, 1, 1, 'mesa'),
+    createFurniture(28, 20, 2, 1, 1, 'cama'), createFurniture(32, 22, 1, 1, 1, 'baul'),
+  ];
+
+  noisyFloors = [
+    createNoisyFloor(10, 12, 0), createNoisyFloor(18, 12, 0), createNoisyFloor(27, 12, 0),
+    createNoisyFloor(12, 18, 0), createNoisyFloor(22, 18, 0), createNoisyFloor(30, 18, 0),
+    createNoisyFloor(7, 4, 0), createNoisyFloor(21, 4, 0), createNoisyFloor(31, 20, 0),
+    createNoisyFloor(10, 12, 1), createNoisyFloor(20, 12, 1), createNoisyFloor(29, 12, 1),
+    createNoisyFloor(12, 20, 1), createNoisyFloor(22, 20, 1), createNoisyFloor(30, 20, 1),
+  ];
+
+  stairs = [
+    createStairs(18, 12, 0, 18, 12, 1),
+    createStairs(18, 12, 1, 18, 12, 0),
+  ];
+
+  // Audio
+  initAudio();
+
+  showHint('Encuentra pistas y resuelve puzles para revelar las llaves. La abuela solo persigue si te ve de cerca.');
+  updateFloorUi();
+  entities = [player, abuela, ...keys];
+}
+
+function createDoor(col, row, floor = 0, requiredKeys = 0) {
+  return { col, row, floor, requiredKeys, open: false, pulse: Math.random() * Math.PI * 2 };
+}
+
+function createFurniture(col, row, w, h, floor, type) {
+  return { col, row, w, h, floor, type };
+}
+
+function createNoisyFloor(col, row, floor = 0) {
+  return { col, row, floor, pulse: Math.random() * Math.PI * 2 };
+}
+
+function createStairs(col, row, floor, toCol, toRow, toFloor) {
+  return { col, row, floor, toCol, toRow, toFloor };
+}
+
+function createPuzzle(col, row, floor, name, solvedText) {
+  return { col, row, floor, name, solvedText, solved: false };
+}
+
+// ------ COLLISION ------
+function collidesWithWalls(x, y, w, h) {
+  return collidesWithWallsOnFloor(x, y, w, h, player.floor || 0);
+}
+
+function collidesWithWallsOnFloor(x, y, w, h, floor, ignoreDoors = false) {
+  const margin = 2;
+  const left = (x - w / 2 + margin) / TILE;
+  const right = (x + w / 2 - margin) / TILE;
+  const top = (y - h / 2 + margin) / TILE;
+  const bottom = (y + h / 2 - margin) / TILE;
+  const checkPositions = [
+    [Math.floor(left), Math.floor(top)],
+    [Math.floor(right), Math.floor(top)],
+    [Math.floor(left), Math.floor(bottom)],
+    [Math.floor(right), Math.floor(bottom)],
+  ];
+  for (const [cx, cy] of checkPositions) {
+    if (!isWalkable(cx, cy, floor)) return true;
+    if (isClosedDoor(cx, cy, floor, ignoreDoors)) return true;
+    if (isFurnitureTile(cx, cy, floor)) return true;
+  }
+  return false;
+}
+
+function moveEntity(entity, dx, dy) {
+  const oldX = entity.x, oldY = entity.y;
+  entity.x += dx;
+  if (collidesWithWallsOnFloor(entity.x, entity.y, entity.w, entity.h, entity.floor || 0, entity.type === 'abuela')) {
+    entity.x = oldX;
+  }
+  entity.y += dy;
+  if (collidesWithWallsOnFloor(entity.x, entity.y, entity.w, entity.h, entity.floor || 0, entity.type === 'abuela')) {
+    entity.y = oldY;
+  }
+  entity.col = Math.floor(entity.x / TILE);
+  entity.row = Math.floor(entity.y / TILE);
+}
+
+function dist(a, b) {
+  return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
+function forceNearbyDoor(entity) {
+  for (const door of doors) {
+    if (door.open || door.floor !== entity.floor) continue;
+    const dx = door.col * TILE + TILE / 2 - entity.x;
+    const dy = door.row * TILE + TILE / 2 - entity.y;
+    if (Math.hypot(dx, dy) < TILE * 1.15) {
+      door.open = true;
+      playCreakSound(0.08);
+      return true;
+    }
+  }
+  return false;
+}
+
+function updateNoise(dt, moving) {
+  player.noiseCooldown = Math.max(0, player.noiseCooldown - dt);
+  if (!moving || player.noiseCooldown > 0) return;
+
+  const noisyFloor = noisyFloors.find(tile => tile.floor === player.floor && tile.col === player.col && tile.row === player.row);
+  if (!noisyFloor) return;
+
+  player.noiseCooldown = 1.4;
+  abuela.alertTimer = 3.5;
+  abuela.lastHeard = { x: player.x, y: player.y, col: player.col, row: player.row, floor: player.floor };
+  playCreakSound(0.13);
+}
+
+// ------ ABUELA AI ------
+function cellCenter(col, row) {
+  return { x: col * TILE + TILE / 2, y: row * TILE + TILE / 2 };
+}
+
+function canAbuelaUseTile(col, row, floor) {
+  return isWalkable(col, row, floor) && !isFurnitureTile(col, row, floor);
+}
+
+function findPath(startCol, startRow, targetCol, targetRow, floor) {
+  if (!canAbuelaUseTile(targetCol, targetRow, floor)) return [];
+  const start = `${startCol},${startRow}`;
+  const target = `${targetCol},${targetRow}`;
+  const queue = [[startCol, startRow]];
+  const cameFrom = new Map([[start, null]]);
+
+  for (let i = 0; i < queue.length; i++) {
+    const [col, row] = queue[i];
+    if (`${col},${row}` === target) break;
+
+    for (const [dc, dr] of [[1,0],[-1,0],[0,1],[0,-1]]) {
+      const nc = col + dc;
+      const nr = row + dr;
+      const id = `${nc},${nr}`;
+      if (cameFrom.has(id) || !canAbuelaUseTile(nc, nr, floor)) continue;
+      cameFrom.set(id, [col, row]);
+      queue.push([nc, nr]);
+    }
+  }
+
+  if (!cameFrom.has(target)) return [];
+  const path = [];
+  let cur = [targetCol, targetRow];
+  while (cur) {
+    path.push(cellCenter(cur[0], cur[1]));
+    cur = cameFrom.get(`${cur[0]},${cur[1]}`);
+  }
+  path.reverse();
+  return path.slice(1);
+}
+
+function pickRandomWalkableTile(floor) {
+  for (let i = 0; i < 80; i++) {
+    const col = 1 + Math.floor(Math.random() * (COLS - 2));
+    const row = 1 + Math.floor(Math.random() * (ROWS - 2));
+    if (canAbuelaUseTile(col, row, floor)) return { col, row };
+  }
+  return { col: 32, row: 3 };
+}
+
+function hasLineOfSight(a, b, maxDistance) {
+  if (a.floor !== b.floor || dist(a, b) > maxDistance) return false;
+  const steps = Math.ceil(dist(a, b) / (TILE * 0.25));
+  for (let i = 1; i < steps; i++) {
+    const t = i / steps;
+    const col = Math.floor((a.x + (b.x - a.x) * t) / TILE);
+    const row = Math.floor((a.y + (b.y - a.y) * t) / TILE);
+    if (!isWalkable(col, row, a.floor) || isFurnitureTile(col, row, a.floor) || isClosedDoor(col, row, a.floor)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function followPath(entity, speed, dt) {
+  if (!entity.path || entity.path.length === 0) return false;
+  const target = entity.path[0];
+  const dx = target.x - entity.x;
+  const dy = target.y - entity.y;
+  const len = Math.hypot(dx, dy);
+  if (len < TILE * 0.12) {
+    entity.path.shift();
+    return true;
+  }
+  const step = Math.min(speed * dt, len);
+  moveEntity(entity, (dx / len) * step, (dy / len) * step);
+  forceNearbyDoor(entity);
+  return true;
+}
+
+function setAbuelaPathTo(col, row, floor) {
+  if (abuela.floor !== floor) return;
+  abuela.path = findPath(abuela.col, abuela.row, col, row, floor);
+}
+
+function updateAbuela(dt) {
+  const distToPlayer = abuela.floor === player.floor ? dist(abuela, player) : Infinity;
+  const detectRange = TILE * (5.2 + player.keysCollected * 0.35);
+  const seesPlayer = hasLineOfSight(abuela, player, detectRange);
+  abuela.alertTimer = Math.max(0, abuela.alertTimer - dt);
+  abuela.repathTimer = Math.max(0, abuela.repathTimer - dt);
+
+  if (seesPlayer && gameState === 'playing') {
+    abuela.state = 'chase';
+    abuela.speed = abuela.chaseSpeed + player.keysCollected * TILE * 0.38;
+
+    if (abuela.repathTimer <= 0 || !abuela.path || abuela.path.length === 0) {
+      setAbuelaPathTo(player.col, player.row, player.floor);
+      abuela.repathTimer = 0.25;
+    }
+    followPath(abuela, abuela.speed, dt);
+  } else if (abuela.alertTimer > 0 && abuela.lastHeard && abuela.lastHeard.floor === abuela.floor) {
+    abuela.state = 'investigate';
+    abuela.speed = TILE * 1.85;
+    if (abuela.repathTimer <= 0 || !abuela.path || abuela.path.length === 0) {
+      setAbuelaPathTo(abuela.lastHeard.col, abuela.lastHeard.row, abuela.lastHeard.floor);
+      abuela.repathTimer = 0.8;
+    }
+    followPath(abuela, abuela.speed, dt);
+  } else {
+    abuela.state = 'patrol';
+    abuela.speed = TILE * 1.55;
+    abuela.patrolTimer -= dt;
+    if (abuela.patrolTimer <= 0 || !abuela.path || abuela.path.length === 0) {
+      abuela.patrolTimer = 2.5 + Math.random() * 2.5;
+      const target = pickRandomWalkableTile(abuela.floor);
+      setAbuelaPathTo(target.col, target.row, abuela.floor);
+    }
+    followPath(abuela, abuela.speed, dt);
+  }
+
+  if (Math.hypot(abuela.x - abuela.lastPos.x, abuela.y - abuela.lastPos.y) < TILE * 0.04) {
+    abuela.stuckTimer += dt;
+  } else {
+    abuela.stuckTimer = 0;
+    abuela.lastPos = { x: abuela.x, y: abuela.y };
+  }
+  if (abuela.stuckTimer > 0.9) {
+    abuela.path = [];
+    abuela.patrolTimer = 0;
+    abuela.stuckTimer = 0;
+  }
+
+  // Check catch
+  if (distToPlayer < TILE * 0.5 && gameState === 'playing') {
+    gameState = 'gameover';
+    playJumpscare();
+  }
+
+  abuela.eyeGlow = (abuela.eyeGlow + dt * (abuela.state === 'chase' ? 8 : 3)) % (Math.PI * 2);
+}
+
+// ------ KEYS ------
+function updateKeys() {
+  for (const key of keys) {
+    if (key.collected || !key.revealed || key.floor !== player.floor) continue;
+    if (dist(player, key) < TILE * 0.5) {
+      key.collected = true;
+      player.keysCollected++;
+      const idx = keys.indexOf(key);
+      document.getElementById('k' + idx).classList.add('collected');
+      playKeySound();
+    }
+  }
+}
+
+function updateExit() {
+  if (player.floor === exit.floor && player.keysCollected >= 3 && dist(player, exit) < TILE * 0.6 && gameState === 'playing') {
+    gameState = 'escaped';
+    document.getElementById('escaped-notice').style.display = 'block';
+    playWinSound();
+  }
+}
+
+function showHint(text) {
+  const hint = document.getElementById('hint-ui');
+  hint.textContent = text;
+  hintTimer = 4;
+}
+
+function updateFloorUi() {
+  const label = player.floor === 0 ? 'Planta baja' : 'Piso superior';
+  document.getElementById('floor-ui').textContent = `${label} · WASD / Flechas · E interactúa · No hagas ruido`;
+}
+
+function solveNearbyPuzzle() {
+  for (let i = 0; i < puzzles.length; i++) {
+    const puzzle = puzzles[i];
+    if (puzzle.solved || puzzle.floor !== player.floor) continue;
+    const target = cellCenter(puzzle.col, puzzle.row);
+    if (Math.hypot(target.x - player.x, target.y - player.y) < TILE * 1.35) {
+      puzzle.solved = true;
+      const key = keys.find(k => k.puzzleId === i);
+      if (key) key.revealed = true;
+      showHint(puzzle.solvedText);
+      playKeySound();
+      return true;
+    }
+  }
+  return false;
+}
+
+function useNearbyStairs() {
+  const stair = stairs.find(s => s.floor === player.floor && s.col === player.col && s.row === player.row);
+  if (!stair) return false;
+
+  player.floor = stair.toFloor;
+  player.x = stair.toCol * TILE + TILE / 2;
+  player.y = stair.toRow * TILE + TILE / 2;
+  player.col = stair.toCol;
+  player.row = stair.toRow;
+  updateFloorUi();
+  showHint(player.floor === 0 ? 'Bajaste a la planta baja.' : 'Subiste al piso superior.');
+
+  if (abuela.state === 'chase' && dist(player, abuela) < TILE * 2) {
+    abuela.floor = player.floor;
+    abuela.x = player.x + TILE * 2;
+    abuela.y = player.y;
+    abuela.col = Math.floor(abuela.x / TILE);
+    abuela.row = Math.floor(abuela.y / TILE);
+    abuela.path = [];
+  }
+  return true;
+}
+
+function tryInteract() {
+  if (gameState !== 'playing') return;
+  if (useNearbyStairs()) return;
+  if (solveNearbyPuzzle()) return;
+
+  for (const door of doors) {
+    if (door.open || door.floor !== player.floor) continue;
+    const dx = door.col * TILE + TILE / 2 - player.x;
+    const dy = door.row * TILE + TILE / 2 - player.y;
+    if (Math.hypot(dx, dy) < TILE * 1.25 && player.keysCollected >= door.requiredKeys) {
+      door.open = true;
+      playKeySound();
+      return;
+    } else if (Math.hypot(dx, dy) < TILE * 1.25 && player.keysCollected < door.requiredKeys) {
+      showHint(`Esta puerta requiere ${door.requiredKeys} llave(s).`);
+      return;
+    }
+  }
+}
+
+// ------ AUDIO ------
+let audioCtx = null;
+let oscillator = null;
+let gainNode = null;
+let heartOsc = null;
+let heartGain = null;
+let audioStarted = false;
+
+function initAudio() {
+  if (audioStarted) return;
+  try {
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+    // Ambient drone
+    gainNode = audioCtx.createGain();
+    gainNode.gain.value = 0.04;
+    gainNode.connect(audioCtx.destination);
+
+    oscillator = audioCtx.createOscillator();
+    oscillator.type = 'sawtooth';
+    oscillator.frequency.value = 55;
+    oscillator.connect(gainNode);
+    oscillator.start();
+
+    // Heartbeat
+    heartGain = audioCtx.createGain();
+    heartGain.gain.value = 0;
+    heartGain.connect(audioCtx.destination);
+
+    heartOsc = audioCtx.createOscillator();
+    heartOsc.type = 'sine';
+    heartOsc.frequency.value = 40;
+    heartOsc.connect(heartGain);
+    heartOsc.start();
+
+    audioStarted = true;
+  } catch(e) {}
+}
+
+let heartBeatTimer = 0;
+
+function updateAudio(dt) {
+  if (!audioStarted || gameState !== 'playing') return;
+  const d = dist(player, abuela);
+  const maxD = TILE * 10;
+  const proximity = Math.max(0, 1 - d / maxD);
+
+  // Drone pitch changes based on proximity
+  if (oscillator) {
+    oscillator.frequency.value = 55 + proximity * 40;
+  }
+  if (gainNode) {
+    gainNode.gain.value = 0.02 + proximity * 0.08;
+  }
+
+  // Heartbeat
+  heartBeatTimer -= dt;
+  if (heartBeatTimer <= 0) {
+    const interval = 0.8 - proximity * 0.6;
+    heartBeatTimer = Math.max(0.2, interval);
+    if (heartGain) {
+      heartGain.gain.value = 0.15 * proximity;
+      setTimeout(() => { if (heartGain) heartGain.gain.value = 0; }, 80);
+      setTimeout(() => {
+        if (heartGain && proximity > 0.5) {
+          heartGain.gain.value = 0.1 * proximity;
+          setTimeout(() => { if (heartGain) heartGain.gain.value = 0; }, 60);
+        }
+      }, 120);
+    }
+  }
+}
+
+function playJumpscare() {
+  if (!audioStarted) return;
+  try {
+    const osc2 = audioCtx.createOscillator();
+    const gain2 = audioCtx.createGain();
+    osc2.type = 'sawtooth';
+    osc2.frequency.value = 200;
+    osc2.frequency.exponentialRampToValueAtTime(20, audioCtx.currentTime + 0.5);
+    gain2.gain.value = 0.3;
+    gain2.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.5);
+    osc2.connect(gain2);
+    gain2.connect(audioCtx.destination);
+    osc2.start();
+    osc2.stop(audioCtx.currentTime + 0.5);
+
+    const osc3 = audioCtx.createOscillator();
+    const gain3 = audioCtx.createGain();
+    osc3.type = 'square';
+    osc3.frequency.value = 400;
+    osc3.frequency.exponentialRampToValueAtTime(50, audioCtx.currentTime + 0.3);
+    gain3.gain.value = 0.2;
+    gain3.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.3);
+    osc3.connect(gain3);
+    gain3.connect(audioCtx.destination);
+    osc3.start();
+    osc3.stop(audioCtx.currentTime + 0.3);
+  } catch(e) {}
+}
+
+function playKeySound() {
+  if (!audioStarted) return;
+  try {
+    const osc2 = audioCtx.createOscillator();
+    const gain2 = audioCtx.createGain();
+    osc2.type = 'sine';
+    osc2.frequency.value = 880;
+    osc2.frequency.exponentialRampToValueAtTime(1320, audioCtx.currentTime + 0.15);
+    gain2.gain.value = 0.1;
+    gain2.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.2);
+    osc2.connect(gain2);
+    gain2.connect(audioCtx.destination);
+    osc2.start();
+    osc2.stop(audioCtx.currentTime + 0.2);
+  } catch(e) {}
+}
+
+function playCreakSound(volume = 0.1) {
+  if (!audioStarted) return;
+  try {
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.value = 120;
+    osc.frequency.exponentialRampToValueAtTime(45, audioCtx.currentTime + 0.25);
+    gain.gain.value = volume;
+    gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.28);
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.start();
+    osc.stop(audioCtx.currentTime + 0.28);
+  } catch(e) {}
+}
+
+function playWinSound() {
+  if (!audioStarted) return;
+  try {
+    const notes = [523, 659, 784, 1047];
+    for (let i = 0; i < notes.length; i++) {
+      setTimeout(() => {
+        const osc = audioCtx.createOscillator();
+        const g = audioCtx.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = notes[i];
+        g.gain.value = 0.1;
+        g.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.4);
+        osc.connect(g);
+        g.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + 0.4);
+      }, i * 150);
+    }
+  } catch(e) {}
+}
+
+// ------ INPUT ------
+const keysPressed = {};
+document.addEventListener('keydown', (e) => {
+  if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight',' '].includes(e.key)) e.preventDefault();
+  keysPressed[e.key] = true;
+  if (e.key === 'r' || e.key === 'R') resetGame();
+  if (e.key === 'e' || e.key === 'E') tryInteract();
+  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+  if (!audioStarted && gameState === 'playing') initAudio();
+});
+document.addEventListener('keyup', (e) => {
+  if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight',' '].includes(e.key)) e.preventDefault();
+  keysPressed[e.key] = false;
+});
+
+// ------ RENDERING ------
+function drawMap() {
+  const map = currentMap();
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const x = c * TILE, y = r * TILE;
+      if (map[r][c] === 1) {
+        ctx.fillStyle = '#1a1a2e';
+        ctx.fillRect(x, y, TILE, TILE);
+        ctx.strokeStyle = '#2a2a4e';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(x, y, TILE, TILE);
+      } else {
+        const shade = 16 + ((r + c) % 3) * 3;
+        ctx.fillStyle = `rgb(${shade},${shade},${shade + 2})`;
+        ctx.fillRect(x, y, TILE, TILE);
+      }
+    }
+  }
+}
+
+function drawNoisyFloors() {
+  for (const tile of noisyFloors) {
+    if (tile.floor !== player.floor) continue;
+    tile.pulse += 0.04;
+    const x = tile.col * TILE;
+    const y = tile.row * TILE;
+
+    ctx.fillStyle = '#221a16';
+    ctx.fillRect(x + TILE * 0.08, y + TILE * 0.08, TILE * 0.84, TILE * 0.84);
+    ctx.strokeStyle = `rgba(120, 78, 48, ${0.45 + Math.sin(tile.pulse) * 0.15})`;
+    ctx.lineWidth = 1;
+    for (let i = 0; i < 3; i++) {
+      const py = y + TILE * (0.25 + i * 0.22);
+      ctx.beginPath();
+      ctx.moveTo(x + TILE * 0.18, py);
+      ctx.lineTo(x + TILE * 0.82, py + Math.sin(tile.pulse + i) * TILE * 0.03);
+      ctx.stroke();
+    }
+  }
+}
+
+function drawDoors() {
+  for (const door of doors) {
+    if (door.floor !== player.floor) continue;
+    if (door.open) {
+      ctx.fillStyle = '#1b120d';
+      ctx.fillRect(door.col * TILE + TILE * 0.1, door.row * TILE + TILE * 0.38, TILE * 0.8, TILE * 0.24);
+      continue;
+    }
+
+    door.pulse += 0.03;
+    const x = door.col * TILE;
+    const y = door.row * TILE;
+    const locked = player.keysCollected < door.requiredKeys;
+
+    ctx.fillStyle = locked ? '#3b1f16' : '#5a341f';
+    ctx.fillRect(x + TILE * 0.08, y + TILE * 0.06, TILE * 0.84, TILE * 0.88);
+    ctx.strokeStyle = locked ? '#160908' : '#21110a';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x + TILE * 0.08, y + TILE * 0.06, TILE * 0.84, TILE * 0.88);
+
+    ctx.strokeStyle = '#20100a';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x + TILE * 0.22, y + TILE * 0.2, TILE * 0.56, TILE * 0.25);
+    ctx.strokeRect(x + TILE * 0.22, y + TILE * 0.55, TILE * 0.56, TILE * 0.25);
+
+    ctx.fillStyle = locked ? '#777' : '#d5a642';
+    ctx.beginPath();
+    ctx.arc(x + TILE * 0.7, y + TILE * 0.5, TILE * 0.07, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (door.requiredKeys > 0) {
+      ctx.fillStyle = locked ? '#ff5555' : '#ffd36a';
+      ctx.font = `${TILE * 0.28}px sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(`${door.requiredKeys}🗝️`, x + TILE * 0.5, y + TILE * 0.12);
+    }
+  }
+}
+
+function drawFurniture() {
+  for (const item of furniture) {
+    if (item.floor !== player.floor) continue;
+    const x = item.col * TILE;
+    const y = item.row * TILE;
+    const w = item.w * TILE;
+    const h = item.h * TILE;
+
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    ctx.fillRect(x + TILE * 0.12, y + h - TILE * 0.12, w * 0.85, TILE * 0.12);
+
+    if (item.type === 'cama') {
+      ctx.fillStyle = '#40211f';
+      ctx.fillRect(x + TILE * 0.05, y + TILE * 0.08, w * 0.9, h * 0.8);
+      ctx.fillStyle = '#6d2c2c';
+      ctx.fillRect(x + TILE * 0.15, y + TILE * 0.18, w * 0.7, h * 0.55);
+      ctx.fillStyle = '#a9977a';
+      ctx.fillRect(x + TILE * 0.18, y + TILE * 0.2, w * 0.22, h * 0.45);
+    } else if (item.type === 'sofa') {
+      ctx.fillStyle = '#2f2f47';
+      ctx.fillRect(x + TILE * 0.08, y + TILE * 0.18, w * 0.84, h * 0.62);
+      ctx.fillStyle = '#222238';
+      ctx.fillRect(x + TILE * 0.13, y + TILE * 0.08, w * 0.74, h * 0.28);
+    } else if (item.type === 'estante' || item.type === 'armario') {
+      ctx.fillStyle = item.type === 'armario' ? '#332214' : '#2b1c12';
+      ctx.fillRect(x + TILE * 0.12, y + TILE * 0.06, w * 0.76, h * 0.88);
+      ctx.strokeStyle = '#140b06';
+      ctx.lineWidth = 1;
+      for (let i = 1; i < item.h * 3; i++) {
+        const py = y + (h / (item.h * 3)) * i;
+        ctx.beginPath();
+        ctx.moveTo(x + TILE * 0.16, py);
+        ctx.lineTo(x + w - TILE * 0.16, py);
+        ctx.stroke();
+      }
+    } else if (item.type === 'baul') {
+      ctx.fillStyle = '#3b2316';
+      ctx.fillRect(x + TILE * 0.1, y + TILE * 0.25, w * 0.8, h * 0.55);
+      ctx.fillStyle = '#6e5228';
+      ctx.fillRect(x + TILE * 0.16, y + TILE * 0.32, w * 0.68, h * 0.1);
+    } else {
+      ctx.fillStyle = item.type === 'silla' ? '#4b321e' : '#49301e';
+      ctx.fillRect(x + TILE * 0.18, y + TILE * 0.2, w * 0.64, h * 0.5);
+      ctx.fillStyle = '#27170f';
+      ctx.fillRect(x + TILE * 0.25, y + TILE * 0.72, w * 0.12, h * 0.18);
+      ctx.fillRect(x + w - TILE * 0.37, y + TILE * 0.72, w * 0.12, h * 0.18);
+    }
+  }
+}
+
+function drawExit() {
+  if (exit.floor !== player.floor) return;
+  const x = exit.x - exit.w / 2;
+  const y = exit.y - exit.h / 2;
+  const locked = player.keysCollected < 3;
+
+  // Door frame
+  ctx.fillStyle = locked ? '#4a3728' : '#6b8f3a';
+  ctx.fillRect(x, y, exit.w, exit.h);
+
+  // Door details
+  ctx.strokeStyle = locked ? '#2a1f14' : '#4a6b2a';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(x, y, exit.w, exit.h);
+
+  // Handle
+  const handleX = locked ? exit.x + exit.w * 0.25 : exit.x + exit.w * 0.5;
+  ctx.beginPath();
+  ctx.arc(handleX, exit.y, TILE * 0.08, 0, Math.PI * 2);
+  ctx.fillStyle = locked ? '#666' : '#ffd700';
+  ctx.fill();
+
+  if (locked) {
+    ctx.fillStyle = '#ff444488';
+    ctx.font = `${TILE * 0.5}px sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('🔒', exit.x, exit.y);
+  } else {
+    ctx.fillStyle = '#44ff4488';
+    ctx.font = `${TILE * 0.5}px sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('🔓', exit.x, exit.y);
+  }
+}
+
+function drawKeys() {
+  for (const key of keys) {
+    if (key.collected || !key.revealed || key.floor !== player.floor) continue;
+    key.bob += 0.03;
+
+    const x = key.x;
+    const y = key.y + Math.sin(key.bob * 2) * TILE * 0.1;
+
+    // Glow
+    const grad = ctx.createRadialGradient(x, y, 0, x, y, TILE * 0.6);
+    grad.addColorStop(0, `rgba(255, 215, 0, ${0.3 + Math.sin(key.bob) * 0.1})`);
+    grad.addColorStop(1, 'rgba(255, 215, 0, 0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(x - TILE * 0.6, y - TILE * 0.6, TILE * 1.2, TILE * 1.2);
+
+    ctx.font = `${TILE * 0.55}px sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('🗝️', x, y);
+  }
+}
+
+function drawPuzzles() {
+  for (const puzzle of puzzles) {
+    if (puzzle.floor !== player.floor || puzzle.solved) continue;
+    const x = puzzle.col * TILE + TILE / 2;
+    const y = puzzle.row * TILE + TILE / 2;
+    ctx.fillStyle = 'rgba(120, 80, 180, 0.25)';
+    ctx.beginPath();
+    ctx.arc(x, y, TILE * 0.42, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#c7a6ff';
+    ctx.font = `${TILE * 0.45}px sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('?', x, y);
+  }
+}
+
+function drawStairs() {
+  for (const stair of stairs) {
+    if (stair.floor !== player.floor) continue;
+    const x = stair.col * TILE;
+    const y = stair.row * TILE;
+    ctx.fillStyle = '#2b2418';
+    ctx.fillRect(x + TILE * 0.1, y + TILE * 0.1, TILE * 0.8, TILE * 0.8);
+    ctx.strokeStyle = '#8a6a3a';
+    ctx.lineWidth = 2;
+    for (let i = 0; i < 4; i++) {
+      const py = y + TILE * (0.25 + i * 0.15);
+      ctx.beginPath();
+      ctx.moveTo(x + TILE * 0.18, py);
+      ctx.lineTo(x + TILE * 0.82, py);
+      ctx.stroke();
+    }
+  }
+}
+
+function drawAbuela() {
+  if (abuela.floor !== player.floor) return;
+  const x = abuela.x, y = abuela.y;
+  const s = TILE * 0.6;
+
+  // Shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.3)';
+  ctx.beginPath();
+  ctx.ellipse(x, y + s * 0.5, s * 0.5, s * 0.15, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Body (tall figure)
+  const bodyGrad = ctx.createLinearGradient(x, y - s * 1.1, x, y + s * 0.3);
+  bodyGrad.addColorStop(0, '#1a0a0a');
+  bodyGrad.addColorStop(1, '#2a1010');
+  ctx.fillStyle = bodyGrad;
+  ctx.beginPath();
+  ctx.moveTo(x - s * 0.35, y - s * 0.1);
+  ctx.quadraticCurveTo(x - s * 0.5, y - s * 0.6, x - s * 0.2, y - s * 1.1);
+  ctx.quadraticCurveTo(x, y - s * 1.3, x + s * 0.2, y - s * 1.1);
+  ctx.quadraticCurveTo(x + s * 0.5, y - s * 0.6, x + s * 0.35, y - s * 0.1);
+  ctx.closePath();
+  ctx.fill();
+
+  // Dress
+  ctx.fillStyle = '#0d0d1a';
+  ctx.beginPath();
+  ctx.moveTo(x - s * 0.5, y - s * 0.2);
+  ctx.quadraticCurveTo(x - s * 0.6, y + s * 0.3, x - s * 0.3, y + s * 0.5);
+  ctx.lineTo(x + s * 0.3, y + s * 0.5);
+  ctx.quadraticCurveTo(x + s * 0.6, y + s * 0.3, x + s * 0.5, y - s * 0.2);
+  ctx.closePath();
+  ctx.fill();
+
+  // Arms
+  ctx.strokeStyle = '#1a0808';
+  ctx.lineWidth = 4;
+  const armWave = Math.sin(Date.now() * 0.003) * 0.2;
+  ctx.beginPath();
+  ctx.moveTo(x - s * 0.35, y - s * 0.6);
+  ctx.quadraticCurveTo(x - s * 0.7, y - s * 0.3 + armWave * s, x - s * 0.5, y + armWave * s);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(x + s * 0.35, y - s * 0.6);
+  ctx.quadraticCurveTo(x + s * 0.7, y - s * 0.3 - armWave * s, x + s * 0.5, y - armWave * s);
+  ctx.stroke();
+
+  // Glowing eyes
+  const eyeGlowVal = 0.5 + Math.sin(abuela.eyeGlow) * 0.3;
+  const eyeY = y - s * 0.8;
+  const eyeSpacing = s * 0.15;
+  const eyeSize = s * 0.12;
+
+  // Eye glow aura
+  for (let i = 0; i < 2; i++) {
+    const ex = x + (i === 0 ? -eyeSpacing : eyeSpacing);
+    const grad = ctx.createRadialGradient(ex, eyeY, 0, ex, eyeY, eyeSize * 3);
+    grad.addColorStop(0, `rgba(255,${50 + eyeGlowVal * 100},0,${0.4 + eyeGlowVal * 0.4})`);
+    grad.addColorStop(1, 'rgba(255,100,0,0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(ex - eyeSize * 3, eyeY - eyeSize * 3, eyeSize * 6, eyeSize * 6);
+  }
+
+  // Eye pupils
+  ctx.fillStyle = `rgb(255, ${Math.floor(100 + eyeGlowVal * 80)}, 0)`;
+  for (let i = 0; i < 2; i++) {
+    ctx.beginPath();
+    ctx.arc(x + (i === 0 ? -eyeSpacing : eyeSpacing), eyeY, eyeSize, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.fillStyle = '#fff';
+  for (let i = 0; i < 2; i++) {
+    ctx.beginPath();
+    ctx.arc(x + (i === 0 ? -eyeSpacing : eyeSpacing) - eyeSize * 0.3, eyeY - eyeSize * 0.3, eyeSize * 0.3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Name indicator
+  if (dist(player, abuela) < TILE * 8) {
+    ctx.fillStyle = '#ff444488';
+    ctx.font = `${TILE * 0.25}px sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText('👹 LA ABUELA', x, y - s * 1.4);
+  }
+}
+
+function drawPlayer() {
+  const x = player.x, y = player.y;
+  const s = TILE * 0.35;
+
+  // Shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.3)';
+  ctx.beginPath();
+  ctx.ellipse(x, y + s * 0.8, s * 0.6, s * 0.15, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Body
+  ctx.fillStyle = '#334466';
+  ctx.fillRect(x - s * 0.4, y - s * 0.3, s * 0.8, s * 0.7);
+
+  // Head
+  ctx.fillStyle = '#ddaa88';
+  ctx.beginPath();
+  ctx.arc(x, y - s * 0.5, s * 0.35, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Flashlight beam (cone of vision)
+  const angle = Math.atan2(player.vy || 0.001, player.vx || 0.001);
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(angle);
+
+  const beamLength = TILE * 4;
+  const beamAngle = 0.4;
+  const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, beamLength);
+  grad.addColorStop(0, 'rgba(255,255,200,0.15)');
+  grad.addColorStop(0.5, 'rgba(255,255,200,0.05)');
+  grad.addColorStop(1, 'rgba(255,255,200,0)');
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.arc(0, 0, beamLength, -beamAngle, beamAngle);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.restore();
+
+  // Small flashlight circle on body
+  ctx.fillStyle = '#ffd70044';
+  ctx.beginPath();
+  ctx.arc(x + Math.cos(angle) * s * 0.4, y + Math.sin(angle) * s * 0.4, s * 0.2, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawDarkness(offsetX, offsetY) {
+  const sx = player.x + offsetX, sy = player.y + offsetY;
+  const radius = TILE * 4.5;
+
+  const grad = ctx.createRadialGradient(sx, sy, radius * 0.1, sx, sy, radius);
+  grad.addColorStop(0, 'rgba(0,0,0,0)');
+  grad.addColorStop(0.6, 'rgba(0,0,0,0.4)');
+  grad.addColorStop(1, 'rgba(0,0,0,0.92)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, W, H);
+
+  // Vignette
+  const vGrad = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.2, W / 2, H / 2, Math.max(W, H) * 0.7);
+  vGrad.addColorStop(0, 'rgba(0,0,0,0)');
+  vGrad.addColorStop(1, 'rgba(0,0,0,0.3)');
+  ctx.fillStyle = vGrad;
+  ctx.fillRect(0, 0, W, H);
+}
+
+function drawGameOver() {
+  ctx.fillStyle = 'rgba(0,0,0,0.7)';
+  ctx.fillRect(0, 0, W, H);
+
+  // Jumpscare face
+  const cx = W / 2, cy = H / 2;
+  const faceSize = Math.min(W, H) * 0.4;
+
+  // Face
+  ctx.fillStyle = '#1a0505';
+  ctx.beginPath();
+  ctx.arc(cx, cy, faceSize, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Eyes (glowing)
+  const eyeR = faceSize * 0.15;
+  for (let i = -1; i <= 1; i += 2) {
+    const px = cx + i * faceSize * 0.3;
+    const py = cy - faceSize * 0.1;
+
+    const grad = ctx.createRadialGradient(px, py, 0, px, py, eyeR * 3);
+    grad.addColorStop(0, 'rgba(255,0,0,0.8)');
+    grad.addColorStop(1, 'rgba(255,0,0,0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(px - eyeR * 3, py - eyeR * 3, eyeR * 6, eyeR * 6);
+
+    ctx.fillStyle = '#ff0000';
+    ctx.beginPath();
+    ctx.arc(px, py, eyeR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#440000';
+    ctx.beginPath();
+    ctx.arc(px, py, eyeR * 0.4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Mouth
+  ctx.strokeStyle = '#330000';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.arc(cx, cy + faceSize * 0.25, faceSize * 0.4, 0.1, Math.PI - 0.1);
+  ctx.stroke();
+
+  // Teeth
+  for (let i = -4; i <= 4; i++) {
+    const tx = cx + i * faceSize * 0.08;
+    const ty = cy + faceSize * 0.25 + Math.cos(i * 0.5) * faceSize * 0.05;
+    ctx.fillStyle = '#ffffcc';
+    ctx.fillRect(tx - faceSize * 0.02, ty, faceSize * 0.04, faceSize * 0.12);
+  }
+
+  // Text
+  ctx.fillStyle = '#ff0000';
+  ctx.font = `bold ${Math.min(W, H) * 0.06}px 'Creepster', cursive`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('¡TE ATRAPÓ LA ABUELA!', cx, cy + faceSize * 0.7);
+
+  ctx.fillStyle = '#aa6666';
+  ctx.font = `${Math.min(W, H) * 0.025}px 'Segoe UI', sans-serif`;
+  ctx.fillText('Presiona R para reiniciar', cx, cy + faceSize * 0.9);
+
+  // Screen shake
+  const shake = Math.random() * 5;
+  ctx.translate(shake, shake);
+}
+
+// ------ GAME LOOP ------
+let lastTime = 0;
+
+function update(dt) {
+  if (gameState !== 'playing') return;
+
+  if (hintTimer > 0) {
+    hintTimer = Math.max(0, hintTimer - dt);
+    if (hintTimer === 0) document.getElementById('hint-ui').textContent = '';
+  }
+
+  let dx = 0, dy = 0;
+  if (keysPressed['w'] || keysPressed['ArrowUp']) dy = -1;
+  if (keysPressed['s'] || keysPressed['ArrowDown']) dy = 1;
+  if (keysPressed['a'] || keysPressed['ArrowLeft']) dx = -1;
+  if (keysPressed['d'] || keysPressed['ArrowRight']) dx = 1;
+
+  if (dx !== 0 && dy !== 0) {
+    dx *= 0.707;
+    dy *= 0.707;
+  }
+
+  player.vx = dx;
+  player.vy = dy;
+
+  const spd = player.speed * dt;
+  moveEntity(player, dx * spd, dy * spd);
+  updateNoise(dt, dx !== 0 || dy !== 0);
+
+  updateAbuela(dt);
+  updateKeys();
+  updateExit();
+  updateAudio(dt);
+}
+
+function render() {
+  const mapW = COLS * TILE;
+  const mapH = ROWS * TILE;
+  const offsetX = (W - mapW) / 2;
+  const offsetY = (H - mapH) / 2;
+
+  ctx.save();
+  ctx.translate(offsetX, offsetY);
+  ctx.beginPath();
+  ctx.rect(0, 0, mapW, mapH);
+  ctx.clip();
+
+  drawMap();
+  drawNoisyFloors();
+  drawStairs();
+  drawPuzzles();
+  drawDoors();
+  drawFurniture();
+  drawExit();
+  drawKeys();
+  drawAbuela();
+  drawPlayer();
+
+  ctx.restore();
+
+  drawDarkness(offsetX, offsetY);
+
+  if (gameState === 'gameover') {
+    drawGameOver();
+  }
+}
+
+function gameLoop(time) {
+  const dt = Math.min((time - lastTime) / 1000, 0.05);
+  lastTime = time;
+
+  ctx.clearRect(0, 0, W, H);
+
+  // Draw background outside map
+  ctx.fillStyle = '#050508';
+  ctx.fillRect(0, 0, W, H);
+
+  update(dt);
+  render();
+
+  requestAnimationFrame(gameLoop);
+}
+
+// ------ START ------
+resetGame();
+gameLoop(0);
+
+// Handle resize
+window.addEventListener('resize', () => {
+  resize();
+});
+</script>
+</body>
+</html>
